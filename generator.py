@@ -2,8 +2,9 @@
 """后台生成线程：上传 → 排队 → 轮询 → 保存。显存不足时自动降档重试。
 
 参考图顺序与 workflow.ref_tags() / h3_workflow.h3_ref_tags() 严格一致：
-人物 → 服装（可选）→ 姿态（可选）。Qwen 提示词用 <imageN>、H3 用 <Picture N>，
-编号规则相同，所以上传顺序对两个引擎通用。
+人物 → 服装（可选）→ 姿态（可选）→ 发型（可选）。Qwen 提示词用 <imageN>、
+H3 用 <Picture N>，编号规则相同，所以上传顺序对两个引擎通用。
+发型参考图由界面开关控制；未开启时只有 1~3 张，行为与旧版一致。
 
 引擎由 job["engine"] 决定（缺省按像素预算推断）：16 MP 及以上走
 MiniMax-H3-Image，其余走 Qwen-Image 2.1。OOM 降档只在同引擎的档位内进行，
@@ -53,6 +54,8 @@ class GenerateWorker(QThread):
             specs.append(("costume", self.job["costume"], "pws_costume_%s.png" % tag))
         if self.job.get("pose"):
             specs.append(("pose", self.job["pose"], "pws_pose_%s.png" % tag))
+        if self.job.get("hair"):
+            specs.append(("hair", self.job["hair"], "pws_hair_%s.png" % tag))
         return specs
 
     def _build_flow(self, engine, uploaded, w, h, prefix):
@@ -88,7 +91,7 @@ class GenerateWorker(QThread):
         tiers = tier_steps(mp, engine=engine) or [mp]
 
         specs = self._upload_specs()
-        # 全裸 + 保持原姿势是合法的 1 张参考图模式（两个 build 都支持 1~3 张）
+        # 全裸 + 保持原姿势是合法的 1 张参考图模式（两个 build 都支持 1~4 张）
         if len(specs) < 1:
             self.failed.emit("缺少人物照片，请先在「① 人物照片」中选择图片。")
             return

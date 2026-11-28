@@ -18,3 +18,9 @@ venv/
 .env.*
 .DS_Store
 Thumbs.db
+.workbuddy/
+
+# 临时生成物与素材副本（_tmp/ 内是中间 JSON，副本.csv 是元数据备份）
+_tmp/
+_tmp_*.py
+* - 副本.csv

@@ -14,7 +14,7 @@ from PyQt6.QtCore import Qt, QSize, QThread, pyqtSignal, QTimer, QUrl
 from PyQt6.QtGui import (QColor, QDesktopServices, QFont, QFontDatabase, QIcon,
                           QPainter, QPen, QPixmap)
 from PyQt6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame,
+    QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame,
     QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
     QPushButton, QSizePolicy, QSpinBox, QSplitter, QTabWidget,
@@ -362,6 +362,50 @@ class CostumeBrowser(Browser):
         return f"{obj.id} · {obj.category} · {obj.keywords}"
 
 
+class HairBrowser(Browser):
+    """发型库浏览器：分类 + 关键词搜索 + 可选的「上传发型参考图」开关。
+
+    默认只把发型关键词写进提示词（不增加参考图，兼容现有 1~3 图工作流）；
+    勾选后才把发型图片作为第 4 张参考图上传，需 ComfyUI 的 Autogrow 节点支持 4 图。
+    """
+
+    def __init__(self, catalog, cache, page_size):
+        self.catalog = catalog
+        super().__init__(cache, page_size,
+                         keep_text="不换发型 · 保持原发型",
+                         keep_hint="已设为保持原照片中的发型（只改服装 / 姿势）")
+        self.cat = QComboBox()
+        self.cat.addItem("全部分类")
+        self.cat.addItems(catalog.hair_cats())
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("搜索编号或发型关键词，如 HAIR-W-0001 / bun / bob")
+        self.ref_cb = QCheckBox("上传发型参考图（第4张）")
+        self.ref_cb.setToolTip(
+            "默认关闭：只把发型描述写进提示词，参考图仍是 1~3 张。\n"
+            "勾选后发型图片会作为第 4 张参考图上传，让模型直接参照发型；"
+            "若 ComfyUI 的节点不支持 4 张参考图，请取消勾选。")
+        self.cat.currentIndexChanged.connect(lambda _: self.refresh())
+        self.search.textChanged.connect(lambda _: self.refresh())
+        self.filter_bar.addWidget(QLabel("分类"))
+        self.filter_bar.addWidget(self.cat, 1)
+        self.filter_bar.addWidget(self.search, 2)
+        self.filter_bar.addWidget(self.ref_cb)
+        self.refresh()
+
+    def query(self):
+        return self.catalog.filter_hairs(self.cat.currentText(), self.search.text())
+
+    def label(self, obj):
+        return f"{obj.id}\n{obj.category}"
+
+    def describe(self, obj):
+        return f"{obj.id} · {obj.category} · {obj.keywords}"
+
+    def as_reference(self):
+        """是否上传发型图作为第 4 张参考图。"""
+        return self.selected is not None and self.ref_cb.isChecked()
+
+
 class PoseBrowser(Browser):
     """姿态库浏览器：系列变化时额外发信号，让提示词立即换成半身构图句。"""
     systemChanged = pyqtSignal(str)
@@ -471,6 +515,7 @@ class MainWindow(QMainWindow):
         self._ui_ready = False      # 构造期信号不重建提示词
         self.costume = None
         self.pose = None
+        self.hair = None
         self.gen_worker = None
         self.last_result = None
         self.ratio_buttons = {}
@@ -491,12 +536,12 @@ class MainWindow(QMainWindow):
         titles = QVBoxLayout()
         t = QLabel("衣姿工坊  PoseWear Studio")
         t.setObjectName("title")
-        s = QLabel("人物照片 + 服装参考 + 姿态参考  →  指定画幅的高清写实人像（本机 ComfyUI / Qwen-Image 2.1 · MiniMax-H3-Image）")
+        s = QLabel("人物照片 + 服装参考 + 姿态参考 + 发型参考  →  指定画幅的高清写实人像（本机 ComfyUI / Qwen-Image 2.1 · MiniMax-H3-Image）")
         s.setObjectName("sub")
         titles.addWidget(t)
         titles.addWidget(s)
-        src = QLabel("素材库：项目内 服装库 / 姿态库  ·  已加载 {} 件服装 / {} 张姿态".format(
-            len(self.catalog.costumes), len(self.catalog.poses)))
+        src = QLabel("素材库：项目内 服装库 / 姿态库 / 发型库  ·  已加载 {} 件服装 / {} 张姿态 / {} 款发型".format(
+            len(self.catalog.costumes), len(self.catalog.poses), len(self.catalog.hairs)))
         src.setObjectName("hint")
         titles.addWidget(src)
         hl.addLayout(titles)
@@ -550,7 +595,11 @@ class MainWindow(QMainWindow):
         self.pose_browser.systemChanged.connect(self._on_pose_system)
         tabs.addTab(self.pose_browser, "③ 选择姿态")
 
-        # ---------- 三个 tab 之后：始终可见的附加选项 ----------
+        self.hair_browser = HairBrowser(self.catalog, self.cache, self.cfg["page_size"])
+        self.hair_browser.selectionChanged.connect(self._on_hair)
+        tabs.addTab(self.hair_browser, "④ 选择发型")
+
+        # ---------- 四个 tab 之后：始终可见的附加选项 ----------
         bg_bar = QWidget()
         bg_bar.setObjectName("bgbar")
         bg_bar.setStyleSheet(
@@ -925,10 +974,20 @@ class MainWindow(QMainWindow):
         self.pose = obj
         self._update_prompt()
 
+    def _on_hair(self, obj):
+        self.hair = obj
+        self._update_prompt()
+
+    def _hair_ref(self):
+        """是否上传发型参考图；构造期 hair_browser 尚未建立时返回 False。"""
+        browser = getattr(self, "hair_browser", None)
+        return bool(browser is not None and browser.as_reference())
+
     def _plain_mode(self):
         """服装页「保持原服装」+ 姿态页「保持原姿势」同时勾选 = 什么都不换。
 
         此时只有 1 张人物原图；背景改由「背景」下拉决定，不再固定去背。
+        选了发型（换发型）不算原样保留。
         用 getattr 逐层保护：构造期信号触发时两个 browser / keep_btn 可能还没建好。
         """
         cb = getattr(self, "costume_browser", None)
@@ -943,6 +1002,7 @@ class MainWindow(QMainWindow):
         return (cb_keep.isChecked() and pb_keep.isChecked()
                 and not getattr(self, "costume", None)
                 and not getattr(self, "pose", None)
+                and not getattr(self, "hair", None)
                 and not (nude is not None and nude.isChecked()))
 
     def _bg_mode(self):
@@ -1311,8 +1371,11 @@ def main():
     print("素材库根目录:", cfg["library_root"], flush=True)
     catalog = Catalog(cfg["library_root"], cfg["costume_categories"],
                       cfg["pose_systems"], cfg["pose_categories_excluded"])
+    print("  服装库:", catalog.costume_dir, flush=True)
+    print("  姿态库:", catalog.pose_dir, flush=True)
     print("素材加载:", len(catalog.costumes), "件服装 /",
           len(catalog.poses), "张姿态", flush=True)
+    print("服装分类:", " / ".join(catalog.costume_cats()), flush=True)
     if catalog.errors:
         print("素材库警告:", catalog.errors, flush=True)
         QMessageBox.warning(None, "素材库加载提示", (chr(10) * 2).join(catalog.errors))

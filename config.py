@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """PoseWear Studio 全局配置。修改 config.json 可覆盖这里的默认值。
 
-素材库随项目走：默认读取项目目录下的「服装库」「姿态库」两个子目录。
-library_root / output_dir / cache_dir 都支持相对路径，一律相对本文件所在
-目录（BASE）解析，因此整个项目搬到任何位置都能直接运行。
-如需临时改用网络盘或其他位置的素材，把 library_root 写成绝对路径即可。
+素材库随项目走：固定读取本文件所在目录（应用目录）下的「服装库」「姿态库」。
+library_root 强制等于应用目录，即使 config.json 里残留了指向其它驱动器的
+绝对路径也会被拉回，避免读到别处的旧库导致新增分类（如「新装」）不显示。
+output_dir / cache_dir 仍支持相对路径，相对应用目录（BASE）解析。
 
 双引擎：默认仍是 Qwen-Image 2.1（沿用原来的默认值）；像素档位选到
 16 / 18 / 20 MP 时自动切换为 MiniMax-H3-Image，并套用它的三件套、
@@ -42,8 +42,9 @@ DEFAULTS = {
     # 输出像素预算（百万像素），程序按比例换算成 32 倍数的精确宽高
     "megapixels": 9.4,
 
-    # 素材库分类白名单（由 config.py / config.json 共同决定）
-    "costume_categories": ["春装", "夏装", "秋装", "冬装", "泳装", "派对礼服","内衣","性感装"],
+    # 服装分类已改为自动发现：取 _metadata.csv「分类」列 ∪ 服装库一级子目录名。
+    # 这里保留字段，仅作为「额外补充显示」项（例如图片还没拷进来时想先占位）。
+    "costume_categories": [],
     "pose_systems": ["全身单人-标准系", "上半身单人","全身单人-性感系", "双人互动"],
     "pose_categories_excluded": [],
 
@@ -239,6 +240,10 @@ def load():
         except Exception as exc:
             print("user_prefs.json 读取失败，使用默认值:", exc)
     cfg["bg_mode"] = normalize_bg_mode(cfg.get("bg_mode"))
+    # 素材库固定从应用（本文件）所在目录装载。config.json 里若残留了指向
+    # 其它驱动器的 library_root 绝对路径，会被强制拉回，避免「新装」等
+    # 新增分类因为读到了别的盘上的旧库而不显示。
+    cfg["library_root"] = BASE
     for key in ("library_root", "output_dir", "cache_dir"):
         cfg[key] = _resolve(cfg[key])
     for key in ("output_dir", "cache_dir"):

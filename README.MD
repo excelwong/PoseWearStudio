@@ -64,7 +64,7 @@ VAELoader(H3 VAE) ────────┴→ MiniMaxH3ImageConditioning ─�
 | Python | 与 ComfyUI 同一个解释器，需有 `PyQt6` / `Pillow` / `requests` | 3.13.11，torch 2.9.1+cu130 |
 | GPU | 建议 ≥ 16 GB 显存；24 GB 可直出到 4K | RTX 5090 Laptop 24 GB |
 | 服务端口 | `127.0.0.1:8188`，且允许本机直连（不走代理） | 8188 |
-| 素材库 | 项目内 `服装库/` 与 `姿态库/`（含 `_metadata.csv`） | 1407 件服装 / 1439 张姿态 |
+| 素材库 | 项目内 `服装库/` 与 `姿态库/`（含 `_metadata.csv`）；**服装分类自动发现** = CSV「分类」列 ∪ 服装库一级子目录名，新增系列建好目录 / 写好 CSV 即出现在下拉，无需改 `config.json` | 1420 件服装 / 1439 张姿态 |
 | 操作系统 | Windows（本项目的 `run.bat` 为 Windows 批处理） | Windows |
 
 App 侧 Python 依赖检查：
