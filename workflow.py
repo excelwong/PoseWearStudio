@@ -1,16 +1,13 @@
 # -*- coding: utf-8 -*-
 """构造 ComfyUI /prompt 可接受的 API 格式工作流（Qwen-Image 2.1 多图参考编辑）。
 
-支持三种素材（服装 / 姿态 / 发型），参考图按
-「人物 → 服装（可选）→ 姿态（可选）→ 发型（可选，需手动开启）」顺序上传，
+支持三种生成模式，参考图按「人物 → 服装（可选）→ 姿态（可选）」顺序上传，
 <imageN> 编号与实际上传顺序严格一致：
 
-  服装 + 姿态         ：3 张参考图，换装 + 换姿势
+  同时选中服装 + 姿态：3 张参考图，换装 + 换姿势
   只选服装            ：2 张参考图，保持原姿势、只换装
   只选姿态            ：2 张参考图，保持原服装、只换姿势
-  只选发型            ：1 张参考图（或仅注入关键词），只换发型
-  发型参考图是可选开关：关闭时发型描述只写入提示词，不上传第 4 张图
-  三者都不选          ：禁止（ref_tags 会抛 ValueError）
+  两者都不选          ：禁止（ref_tags 会抛 ValueError）
 
 姿态参考句统一为「让她的身体姿势、四肢位置、脸部朝向、身体朝向与镜头角度完全参照 <imageN>：」
 加 _metadata.csv「姿态描述_中文」列的整段内容；该列已包含画幅、躯体姿势、四肢手指、
@@ -110,14 +107,10 @@ def apply_keep_background(text, upper_body=False):
                 .replace(SCENE_TAIL_KEEP_POSE, replacement))
 
 
-def ref_tags(has_costume, has_pose, has_hair=False):
-    """按上传顺序给各类参考图分配 <imageN> 标签。
-
-    has_hair 表示「上传发型参考图」开关已打开；只在真正上传第 4 张图时才分配标签。
-    发型关键词本身不依赖该开关，选中发型就会注入提示词。
-    """
-    if not has_costume and not has_pose and not has_hair:
-        raise ValueError("服装、姿态、发型至少要选择一项")
+def ref_tags(has_costume, has_pose):
+    """按上传顺序给各类参考图分配 <imageN> 标签。"""
+    if not has_costume and not has_pose:
+        raise ValueError("服装和姿态至少要选择一项")
     tags = {"person": "<image1>"}
     n = 2
     if has_costume:
@@ -125,9 +118,6 @@ def ref_tags(has_costume, has_pose, has_hair=False):
         n += 1
     if has_pose:
         tags["pose"] = "<image%d>" % n
-        n += 1
-    if has_hair:
-        tags["hair"] = "<image%d>" % n
     return tags
 
 
@@ -153,52 +143,25 @@ def pose_reference_line(pose_tag, description="", pose_name="", pose_angle=""):
     return POSE_REF_PREFIX % pose_tag + ("：" + desc if desc else "。")
 
 
-HAIR_REF_PREFIX = "将她的发型换成 %s 中展示的发型"
-
-
-def hair_reference_line(hair_tag=None, keywords=""):
-    """生成换发型句，供换装/换姿势/全裸各模式共用。
-
-    hair_tag 为 <imageN> 时表示上传了发型参考图；否则只用发型关键词。
-    两种写法都强调「只换发型、不动脸」，避免引入参考图里模特的身份特征。
-    """
-    kw = (keywords or "").strip()
-    if hair_tag:
-        line = HAIR_REF_PREFIX % hair_tag
-        if kw:
-            line += "，精确还原%s" % kw
-    else:
-        line = "将她的发型改为%s" % (kw or "所选发型")
-    return line + "；只改变发型与发色，面部特征、五官、表情与肤色保持原样不变。"
-
-
 def make_prompt(tags, costume_keywords="", pose_name="", pose_angle="",
-                bg_mode=DEFAULT_BG_MODE, upper_body=False, pose_description="",
-                hair_keywords="", has_hair=False):
+                bg_mode=DEFAULT_BG_MODE, upper_body=False, pose_description=""):
     """按当前模式生成提示词。tags 来自 ref_tags()，缺少的项表示「保持原样」。
 
     pose_description 是 _metadata.csv「姿态描述_中文」列内容，按当前选中的那张
     姿态图取值（同一姿态不同角度描述不同）；为空时降级为 pose_name + pose_angle。
-    has_hair=True 且 hair_keywords 有值时注入换发型句；tags["hair"] 存在时
-    额外引用发型参考图（第 4 张）。
 
     bg_mode 取 "keep" / "white" / "transparent"，决定末尾的背景整句；
     默认 "keep"（保持原图背景）。upper_body=True 表示「上半身单人」系列。
     """
-    if ("costume" not in tags and "pose" not in tags
-            and not has_hair and "hair" not in tags):
-        raise ValueError("服装、姿态、发型至少要选择一项")
+    if "costume" not in tags and "pose" not in tags:
+        raise ValueError("服装和姿态至少要选择一项")
     person = tags["person"]
     costume = tags.get("costume")
     pose = tags.get("pose")
-    hair = tags.get("hair")
-    change_hair = has_hair or hair is not None
 
-    # 换发型时必须从「保持不变」清单里去掉发型发色，否则与换发型指令自相矛盾
-    keep_follow = "肤色与体型不变" if change_hair else "发型发色、肤色与体型不变"
     lines = [
-        "以 %s 中的女性为主角，严格保持她的面部特征、五官、%s，"
-        "生成一张自然写实的人像摄影照片。" % (person, keep_follow),
+        "以 %s 中的女性为主角，严格保持她的面部特征、五官、发型发色、肤色与体型不变，"
+        "生成一张自然写实的人像摄影照片。" % person,
     ]
     if costume:
         cloth = "（%s）" % costume_keywords if costume_keywords else ""
@@ -217,9 +180,6 @@ def make_prompt(tags, costume_keywords="", pose_name="", pose_angle="",
     else:
         lines.append(keep_pose_line(person))
 
-    if change_hair:
-        lines.append(hair_reference_line(hair, hair_keywords))
-
     lines.append(bg_scene_tail(bg_mode, upper_body, keep_pose=keep_pose))
     return "\n".join(lines)
 
@@ -230,11 +190,8 @@ NEGATIVE_BASE = (
 )
 
 
-def make_negative(tags, has_hair=False):
-    """按模式调整负面词：哪一侧要保持原样，就显式抑制那一侧被改动。
-
-    has_hair=True 时抑制「发型不符」；不换发型时不加额外词，保持老行为不变。
-    """
+def make_negative(tags):
+    """按模式调整负面词：哪一侧要保持原样，就显式抑制那一侧被改动。"""
     extra = []
     if "costume" in tags:
         extra.append("服装错乱")
@@ -244,8 +201,6 @@ def make_negative(tags, has_hair=False):
         extra.append("姿势不符")
     else:
         extra.append(NEGATIVE_KEEP_POSE)
-    if has_hair or "hair" in tags:
-        extra.append("发型不符")
     return "，".join(extra + [NEGATIVE_BASE])
 
 
@@ -348,12 +303,11 @@ def build(*, refs, width, height, prompt, negative=None,
           strip_background=False):
     """返回 (prompt_dict, output_node_id)。
 
-    refs: 按 <image1> <image2> ... 顺序排列的 ComfyUI 内部文件名，1~4 张。
-    第 4 张是可选的发型参考图；不开该开关时仍按 1~3 张走，行为与旧版完全一致。
+    refs: 按 <image1> <image2> ... 顺序排列的 ComfyUI 内部文件名，1~3 张。
     """
     refs = list(refs)
-    if not 1 <= len(refs) <= 4:
-        raise ValueError("参考图数量必须是 1~4 张，当前 %d 张" % len(refs))
+    if not 1 <= len(refs) <= 3:
+        raise ValueError("参考图数量必须是 1~3 张，当前 %d 张" % len(refs))
     seed = random.randint(1, 2 ** 31 - 1) if seed is None else int(seed)
     # GGUF 量化基模不能用核心 UNETLoader：ComfyUI-GGUF 插件提供 UnetLoaderGGUF，
     # 其必填输入只有 unet_name（没有 weight_dtype），候选文件来自

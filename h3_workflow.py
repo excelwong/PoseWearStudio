@@ -78,8 +78,8 @@ def bg_en(bg_mode=DEFAULT_BG_MODE, person="<Picture 1>"):
     return BG_KEEP_EN % person
 
 
-def h3_ref_tags(has_costume, has_pose, has_hair=False):
-    """按上传顺序分配 <Picture N> 标签：人物 → 服装 → 姿态 → 发型（可选）。
+def h3_ref_tags(has_costume, has_pose):
+    """按上传顺序分配 <Picture N> 标签：人物 → 服装（可选）→ 姿态（可选）。
 
     与 workflow.ref_tags() 的顺序严格一致，因此 generator 的上传顺序无需改动。
     全裸 + 保持原姿势是合法的 1 张参考图模式，此时两个参数都为 False。
@@ -91,24 +91,12 @@ def h3_ref_tags(has_costume, has_pose, has_hair=False):
         n += 1
     if has_pose:
         tags["pose"] = "<Picture %d>" % n
-        n += 1
-    if has_hair:
-        tags["hair"] = "<Picture %d>" % n
     return tags
-
-
-HAIR_CHANGE_EN = (
-    "Her hairstyle and hair color change to match the selected hairstyle; "
-    "her facial features, facial expression, skin tone and body shape stay "
-    "exactly the same, and no facial traits from the hairstyle reference are "
-    "introduced."
-)
 
 
 def make_h3_prompt(tags, costume_keywords="", pose_name="", pose_angle="",
                    bg_mode=DEFAULT_BG_MODE, upper_body=False,
-                   pose_description_en="", nude=False, half_body=False,
-                   hair_keywords="", has_hair=False):
+                   pose_description_en="", nude=False, half_body=False):
     """生成符合 H3-Image 规范的单段落英文提示词。
 
     tags 来自 h3_ref_tags()；pose_description_en 取 _metadata.csv 的
@@ -116,8 +104,6 @@ def make_h3_prompt(tags, costume_keywords="", pose_name="", pose_angle="",
     costume_keywords / pose_name / pose_angle 仅为与 Qwen 侧签名对齐而保留：
     服装库关键词是中文、姿态名也是中文，按 H3 规范不写入英文提示词，
     服装与姿态的内容一律由参考图本身定义。
-    发型库的关键词本来就是英文，has_hair=True 时写入英文提示词；
-    tags["hair"] 存在时额外把发型参考图定义为一个 Subject。
 
     nude=True 时用中性的英文叙述表达「无衣物」，不写入 Qwen 侧的标签串
     （H3 是自然语言模型，标签串既不符合规范也会干扰指令跟随）。
@@ -125,15 +111,13 @@ def make_h3_prompt(tags, costume_keywords="", pose_name="", pose_angle="",
     person = tags["person"]
     costume = tags.get("costume")
     pose = tags.get("pose")
-    hair = tags.get("hair")
-    change_hair = has_hair or hair is not None
     keep_background = (bg_mode == "keep")
 
     parts = ["The girl in %s is <Subject 1>." % person]
     subject_no = 2
 
     # ---- 1. 源内容定义（每个需要独立关系的范围各给一个 Subject）----
-    costume_sub = pose_sub = hair_sub = None
+    costume_sub = pose_sub = None
     if costume:
         costume_sub = subject_no
         parts.append("The complete outfit displayed in %s is <Subject %d>."
@@ -143,11 +127,6 @@ def make_h3_prompt(tags, costume_keywords="", pose_name="", pose_angle="",
         pose_sub = subject_no
         parts.append("The full pose and camera setup shown in %s is <Subject %d>."
                      % (pose, pose_sub))
-        subject_no += 1
-    if hair:
-        hair_sub = subject_no
-        parts.append("The hairstyle and hair color displayed in %s is <Subject %d>."
-                     % (hair, hair_sub))
         subject_no += 1
 
     keep_costume_sub = keep_pose_sub = bg_sub = None
@@ -187,17 +166,12 @@ def make_h3_prompt(tags, costume_keywords="", pose_name="", pose_angle="",
         changed.append("her outfit changes" if costume else "she is shown without clothing")
     if pose:
         changed.append("her body pose changes")
-    if change_hair:
-        changed.append("her hairstyle changes")
     if not changed:
         changed.append("only the presentation changes")
-    preserved = ("her facial features, facial expression, skin tone and body shape"
-                 if change_hair else
-                 "her facial features, facial expression, hairstyle, hair color, "
-                 "skin tone and body shape")
     parts.append(
-        "<Subject 1> is largely preserved; %s remain unchanged while %s."
-        % (preserved, " and ".join(changed)))
+        "<Subject 1> is largely preserved; her facial features, facial expression, "
+        "hairstyle, hair color, skin tone and body shape remain unchanged while %s."
+        % " and ".join(changed))
 
     if keep_costume_sub:
         parts.append("<Subject %d> is fully preserved." % keep_costume_sub)
@@ -219,22 +193,6 @@ def make_h3_prompt(tags, costume_keywords="", pose_name="", pose_angle="",
             % pose_sub)
         desc = (pose_description_en or "").strip()
         parts.append(desc if desc else POSE_FALLBACK_EN)
-
-    if hair_sub:
-        parts.append(
-            "<Subject %d> supplies the exact hairstyle and hair color transferred "
-            "to <Subject 1>; only the hair changes, and no facial traits or "
-            "identity from %s are carried over."
-            % (hair_sub, hair))
-        kw = (hair_keywords or "").strip()
-        if kw:
-            parts.append("The target hairstyle is described as follows: %s." % kw)
-    elif change_hair:
-        kw = (hair_keywords or "").strip()
-        parts.append(HAIR_CHANGE_EN if not kw else
-                     ("Her hairstyle and hair color change to %s. "
-                      "Her facial features, facial expression, skin tone and body "
-                      "shape stay exactly the same." % kw))
 
     # ---- 4. 变化与新增细节（构图 / 光线 / 背景 / 质感）----
     if nude:
@@ -337,14 +295,13 @@ def build_h3(*, refs, width, height, prompt, seed=None,
              prefix="PoseWearStudio/result", strip_background=False):
     """构造 H3-Image 的 ComfyUI API 工作流，返回 (prompt_dict, 输出节点 id)。
 
-    refs: 按 <Picture 1> <Picture 2> ... 顺序排列的 ComfyUI 内部文件名，1~4 张。
-    第 4 张是可选的发型参考图；不开该开关时仍按 1~3 张走，行为与旧版完全一致。
+    refs: 按 <Picture 1> <Picture 2> ... 顺序排列的 ComfyUI 内部文件名，1~3 张。
     MiniMaxH3ImageConditioning 的 Autogrow 输入键是 images.image_<N>，
     与本机官方模板里实际连接参考图的键一致（image_1 是被编辑的图）。
     """
     refs = list(refs)
-    if not 1 <= len(refs) <= 4:
-        raise ValueError("参考图数量必须是 1~4 张，当前 %d 张" % len(refs))
+    if not 1 <= len(refs) <= 3:
+        raise ValueError("参考图数量必须是 1~3 张，当前 %d 张" % len(refs))
     seed = random.randint(1, 2 ** 31 - 1) if seed is None else int(seed)
 
     p = {

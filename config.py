@@ -97,15 +97,24 @@ def normalize_bg_mode(value):
     return value if value in BG_MODES else DEFAULT_BG_MODE
 
 
-def save_pref(key, value):
-    """把界面选项写回 user_prefs.json（读-改-写，保留其它键）。"""
-    data = {}
+def load_prefs():
+    """读回 user_prefs.json 的全部键值（界面状态恢复用）。
+
+    与 load() 的区别：load() 会把 prefs 合并进配置并做路径解析，这里只做
+    原样读取，供 MainWindow 恢复「上次选择 / 开关 / 生成参数」使用。
+    """
     if os.path.isfile(PREFS_PATH):
         try:
             with open(PREFS_PATH, "r", encoding="utf-8") as f:
-                data = json.load(f) or {}
-        except Exception:
-            data = {}
+                return json.load(f) or {}
+        except Exception as exc:
+            print("user_prefs.json 读取失败，使用默认值:", exc)
+    return {}
+
+
+def save_pref(key, value):
+    """把界面选项写回 user_prefs.json（读-改-写，保留其它键）。"""
+    data = load_prefs()
     data[key] = value
     try:
         with open(PREFS_PATH, "w", encoding="utf-8") as f:

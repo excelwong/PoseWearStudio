@@ -24,3 +24,4 @@ Thumbs.db
 _tmp/
 _tmp_*.py
 * - 副本.csv
+user_prefs.json

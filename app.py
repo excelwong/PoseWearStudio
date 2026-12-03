@@ -14,7 +14,7 @@ from PyQt6.QtCore import Qt, QSize, QThread, pyqtSignal, QTimer, QUrl
 from PyQt6.QtGui import (QColor, QDesktopServices, QFont, QFontDatabase, QIcon,
                           QPainter, QPen, QPixmap)
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame,
+    QApplication, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame,
     QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
     QPushButton, QSizePolicy, QSpinBox, QSplitter, QTabWidget,
@@ -26,7 +26,7 @@ sys.path.insert(0, BASE)
 
 from config import (CFG, UNET_MODELS, CLIP_MODELS, VAE_MODELS,  # noqa: E402
                     UNET_DEFAULTS, ENGINE_PRESETS, BG_MODES, BG_MODE_LABELS,
-                    DEFAULT_BG_MODE, save_pref)
+                    DEFAULT_BG_MODE, save_pref, load_prefs)
 from catalog import Catalog                              # noqa: E402
 from resolution import (RATIOS, TIERS, describe, engine_for,  # noqa: E402
                         engine_for_tier, H3_MIN_MP, photo_info_text)
@@ -276,6 +276,30 @@ class Browser(QWidget):
         self.worker.loaded.connect(self._on_thumb)
         self.worker.start()
 
+    def reveal(self, obj):
+        """定位到指定素材：自动翻到所在页、滚动到可见位置并高亮。
+
+        启动时恢复上次选中的服装 / 姿态用。只改视图状态，不发射
+        selectionChanged，避免被误判为用户重新选择而刷新提示词。
+        """
+        if obj is None:
+            return
+        idx = next((i for i, o in enumerate(self.all_items)
+                    if o.path == obj.path), -1)
+        if idx < 0:
+            return                       # 素材被删 / 筛选条件变了：不强行定位
+        page = idx // self.page_size
+        if page != self.page:
+            self.page = page
+            self.render()
+        item = self.by_path.get(obj.path)
+        if item is None:
+            return
+        self.selected = obj
+        self.list.setCurrentItem(item)
+        self.list.scrollToItem(item, QListWidget.ScrollHint.PositionAtCenter)
+        self.info.setText(self.describe(obj))
+
     def _on_thumb(self, src, thumb_path):
         item = self.by_path.get(src)
         if item is not None:
@@ -360,50 +384,6 @@ class CostumeBrowser(Browser):
 
     def describe(self, obj):
         return f"{obj.id} · {obj.category} · {obj.keywords}"
-
-
-class HairBrowser(Browser):
-    """发型库浏览器：分类 + 关键词搜索 + 可选的「上传发型参考图」开关。
-
-    默认只把发型关键词写进提示词（不增加参考图，兼容现有 1~3 图工作流）；
-    勾选后才把发型图片作为第 4 张参考图上传，需 ComfyUI 的 Autogrow 节点支持 4 图。
-    """
-
-    def __init__(self, catalog, cache, page_size):
-        self.catalog = catalog
-        super().__init__(cache, page_size,
-                         keep_text="不换发型 · 保持原发型",
-                         keep_hint="已设为保持原照片中的发型（只改服装 / 姿势）")
-        self.cat = QComboBox()
-        self.cat.addItem("全部分类")
-        self.cat.addItems(catalog.hair_cats())
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("搜索编号或发型关键词，如 HAIR-W-0001 / bun / bob")
-        self.ref_cb = QCheckBox("上传发型参考图（第4张）")
-        self.ref_cb.setToolTip(
-            "默认关闭：只把发型描述写进提示词，参考图仍是 1~3 张。\n"
-            "勾选后发型图片会作为第 4 张参考图上传，让模型直接参照发型；"
-            "若 ComfyUI 的节点不支持 4 张参考图，请取消勾选。")
-        self.cat.currentIndexChanged.connect(lambda _: self.refresh())
-        self.search.textChanged.connect(lambda _: self.refresh())
-        self.filter_bar.addWidget(QLabel("分类"))
-        self.filter_bar.addWidget(self.cat, 1)
-        self.filter_bar.addWidget(self.search, 2)
-        self.filter_bar.addWidget(self.ref_cb)
-        self.refresh()
-
-    def query(self):
-        return self.catalog.filter_hairs(self.cat.currentText(), self.search.text())
-
-    def label(self, obj):
-        return f"{obj.id}\n{obj.category}"
-
-    def describe(self, obj):
-        return f"{obj.id} · {obj.category} · {obj.keywords}"
-
-    def as_reference(self):
-        """是否上传发型图作为第 4 张参考图。"""
-        return self.selected is not None and self.ref_cb.isChecked()
 
 
 class PoseBrowser(Browser):
@@ -515,16 +495,19 @@ class MainWindow(QMainWindow):
         self._ui_ready = False      # 构造期信号不重建提示词
         self.costume = None
         self.pose = None
-        self.hair = None
         self.gen_worker = None
         self.last_result = None
         self.ratio_buttons = {}
         self.bg_combo = None         # 在 _build_ui() 中创建；构造期信号触发时安全
+        # 上次会话的界面状态（人物照片 / 服装姿态选择 / 筛选 / 开关 / 生成参数）。
+        # 只存 user_prefs.json，不动用户手工维护的 config.json。
+        self.ui_state = load_prefs().get("ui_state", {}) or {}
 
         self.setWindowTitle("衣姿工坊 · PoseWear Studio")
         self.resize(1500, 950)
         self.setMinimumHeight(860)
         self._build_ui()
+        self._restore_state()
         self._check_status()
         self._update_prompt()
 
@@ -536,12 +519,12 @@ class MainWindow(QMainWindow):
         titles = QVBoxLayout()
         t = QLabel("衣姿工坊  PoseWear Studio")
         t.setObjectName("title")
-        s = QLabel("人物照片 + 服装参考 + 姿态参考 + 发型参考  →  指定画幅的高清写实人像（本机 ComfyUI / Qwen-Image 2.1 · MiniMax-H3-Image）")
+        s = QLabel("人物照片 + 服装参考 + 姿态参考  →  指定画幅的高清写实人像（本机 ComfyUI / Qwen-Image 2.1 · MiniMax-H3-Image）")
         s.setObjectName("sub")
         titles.addWidget(t)
         titles.addWidget(s)
-        src = QLabel("素材库：项目内 服装库 / 姿态库 / 发型库  ·  已加载 {} 件服装 / {} 张姿态 / {} 款发型".format(
-            len(self.catalog.costumes), len(self.catalog.poses), len(self.catalog.hairs)))
+        src = QLabel("素材库：项目内 服装库 / 姿态库  ·  已加载 {} 件服装 / {} 张姿态".format(
+            len(self.catalog.costumes), len(self.catalog.poses)))
         src.setObjectName("hint")
         titles.addWidget(src)
         hl.addLayout(titles)
@@ -595,11 +578,7 @@ class MainWindow(QMainWindow):
         self.pose_browser.systemChanged.connect(self._on_pose_system)
         tabs.addTab(self.pose_browser, "③ 选择姿态")
 
-        self.hair_browser = HairBrowser(self.catalog, self.cache, self.cfg["page_size"])
-        self.hair_browser.selectionChanged.connect(self._on_hair)
-        tabs.addTab(self.hair_browser, "④ 选择发型")
-
-        # ---------- 四个 tab 之后：始终可见的附加选项 ----------
+        # ---------- 三个 tab 之后：始终可见的附加选项 ----------
         bg_bar = QWidget()
         bg_bar.setObjectName("bgbar")
         bg_bar.setStyleSheet(
@@ -915,8 +894,129 @@ class MainWindow(QMainWindow):
         finally:
             self._syncing = False
 
+    def _restore_state(self):
+        """从 user_prefs.json 恢复上次的选择与设置，并定位到选中的素材。
+
+        在 _build_ui() 之后调用一次。恢复过程用 blockSignals 屏蔽各控件信号，
+        避免中途被当成「用户修改」而重刷提示词或写回半成品状态。
+        """
+        st = self.ui_state
+        if not st:
+            return
+        cb, pb = self.costume_browser, self.pose_browser
+
+        def _pick(combo, value):
+            if value is None or value == "":
+                return
+            i = combo.findText(str(value))
+            if i >= 0:
+                combo.setCurrentIndex(i)
+
+        # 1) 人物照片：直接 set_photo，不发射 fileChanged（换图不刷提示词）
+        photo = st.get("person_photo")
+        if photo and os.path.isfile(photo):
+            self.photo.set_photo(photo)
+            self._on_photo_changed(photo)
+
+        # 2) 服装页：筛选 / 搜索 / 开关
+        cb.cat.blockSignals(True)
+        _pick(cb.cat, st.get("costume_cat"))
+        cb.cat.blockSignals(False)
+        cb.search.blockSignals(True)
+        cb.search.setText(str(st.get("costume_query") or ""))
+        cb.search.blockSignals(False)
+        cb.keep_btn.setChecked(bool(st.get("costume_keep", False)))
+        if cb.nude_btn is not None:
+            cb.nude_btn.setChecked(bool(st.get("costume_nude", False)))
+
+        # 3) 姿态页：系列 → 分类 → 角度 → 搜索 / 开关
+        pb.sys.blockSignals(True)
+        _pick(pb.sys, st.get("pose_sys"))
+        pb.sys.blockSignals(False)
+        # 系列变了要重建分类列表；这里手动重建，避免 _on_sys() 发 systemChanged
+        pb.cat.blockSignals(True)
+        pb.cat.clear()
+        pb.cat.addItem("全部分类")
+        pb.cat.addItems(self.catalog.pose_cats(pb.sys.currentText()))
+        _pick(pb.cat, st.get("pose_cat"))
+        pb.cat.blockSignals(False)
+        pb.angle.blockSignals(True)
+        _pick(pb.angle, st.get("pose_angle"))
+        pb.angle.blockSignals(False)
+        pb.search.blockSignals(True)
+        pb.search.setText(str(st.get("pose_query") or ""))
+        pb.search.blockSignals(False)
+        pb.keep_btn.setChecked(bool(st.get("pose_keep", False)))
+        if pb.half_body_btn is not None:
+            pb.half_body_btn.setChecked(bool(st.get("half_body", False)))
+
+        # 4) 按恢复后的筛选条件重算列表
+        cb.refresh()
+        pb.refresh()
+
+        # 5) 选中项：恢复对象并翻页 / 滚动定位（不发射 selectionChanged）
+        costume_id = st.get("costume_id")
+        if costume_id:
+            self.costume = next((x for x in self.catalog.costumes
+                                 if x.id == costume_id), None)
+            if self.costume is not None:
+                cb.reveal(self.costume)
+                cb.keep_btn.setChecked(False)
+                if cb.nude_btn is not None:
+                    cb.nude_btn.setChecked(False)
+        pose_id = st.get("pose_id")
+        if pose_id:
+            self.pose = next((x for x in self.catalog.poses
+                              if x.id == pose_id), None)
+            if self.pose is not None:
+                pb.reveal(self.pose)
+                pb.keep_btn.setChecked(False)
+
+        # 6) 生成参数
+        ratio = st.get("ratio")
+        if ratio in RATIOS:
+            self.ratio = ratio
+            for key, btn in self.ratio_buttons.items():
+                btn.setChecked(key == ratio)
+        for combo, key in ((self.unet_combo, "unet"),
+                           (self.clip_combo, "clip"),
+                           (self.vae_combo, "vae")):
+            value = st.get(key)
+            if not value:
+                continue
+            idx = combo.findData(value)
+            if idx >= 0:
+                combo.blockSignals(True)
+                combo.setCurrentIndex(idx)
+                combo.blockSignals(False)
+        tier = st.get("tier")
+        if tier in TIERS:
+            self.tier.blockSignals(True)
+            self.tier.setCurrentText(tier)
+            self.tier.blockSignals(False)
+            self.megapixels = TIERS[tier]
+            self.engine = engine_for_tier(tier)
+            self.refres.setEnabled(self.engine != "h3")
+        for widget, key, cast in ((self.steps, "steps", int),
+                                  (self.cfgv, "cfg", float),
+                                  (self.seed, "seed", int),
+                                  (self.refres, "refres", int)):
+            value = st.get(key)
+            if value is None:
+                continue
+            try:
+                widget.setValue(cast(value))
+            except (TypeError, ValueError):
+                pass
+        self._update_tier_tip()
+        self._update_res_label()
+
     def _on_photo_changed(self, path):
-        """选图 / 拖放后：图片下方显示原图分辨率与最接近的画幅比例。"""
+        """选图 / 拖放后：只更新文字，刻意不重建提示词。
+
+        提示词内容只由服装 / 姿态 / 背景 / 引擎决定，与人物照片无关；
+        在这里重建会把用户手工改过的提示词冲掉。
+        """
         self.person_label.setText(os.path.basename(path) if path else "未选择照片")
         w, h = self.photo.size_px
         self.photo_info.setText(photo_info_text(w, h))
@@ -974,20 +1074,10 @@ class MainWindow(QMainWindow):
         self.pose = obj
         self._update_prompt()
 
-    def _on_hair(self, obj):
-        self.hair = obj
-        self._update_prompt()
-
-    def _hair_ref(self):
-        """是否上传发型参考图；构造期 hair_browser 尚未建立时返回 False。"""
-        browser = getattr(self, "hair_browser", None)
-        return bool(browser is not None and browser.as_reference())
-
     def _plain_mode(self):
         """服装页「保持原服装」+ 姿态页「保持原姿势」同时勾选 = 什么都不换。
 
         此时只有 1 张人物原图；背景改由「背景」下拉决定，不再固定去背。
-        选了发型（换发型）不算原样保留。
         用 getattr 逐层保护：构造期信号触发时两个 browser / keep_btn 可能还没建好。
         """
         cb = getattr(self, "costume_browser", None)
@@ -1002,7 +1092,6 @@ class MainWindow(QMainWindow):
         return (cb_keep.isChecked() and pb_keep.isChecked()
                 and not getattr(self, "costume", None)
                 and not getattr(self, "pose", None)
-                and not getattr(self, "hair", None)
                 and not (nude is not None and nude.isChecked()))
 
     def _bg_mode(self):
@@ -1305,7 +1394,39 @@ class MainWindow(QMainWindow):
             shutil.copy2(self.last_result, dst)
             self.stage.setText("已另存为 " + dst)
 
+    def _collect_state(self):
+        """收集当前界面状态，供下次启动时恢复。"""
+        cb, pb = self.costume_browser, self.pose_browser
+        return {
+            "person_photo": self.photo.path or "",
+            "costume_id": self.costume.id if self.costume else "",
+            "pose_id": self.pose.id if self.pose else "",
+            "costume_cat": cb.cat.currentText(),
+            "costume_query": cb.search.text(),
+            "costume_keep": cb.keep_btn.isChecked(),
+            "costume_nude": cb.nude_btn.isChecked() if cb.nude_btn else False,
+            "pose_sys": pb.sys.currentText(),
+            "pose_cat": pb.cat.currentText(),
+            "pose_angle": pb.angle.currentText(),
+            "pose_query": pb.search.text(),
+            "pose_keep": pb.keep_btn.isChecked(),
+            "half_body": pb.half_body_btn.isChecked() if pb.half_body_btn else False,
+            "ratio": self.ratio,
+            "tier": self.tier.currentText(),
+            "unet": self.unet_combo.currentData(),
+            "clip": self.clip_combo.currentData(),
+            "vae": self.vae_combo.currentData(),
+            "steps": self.steps.value(),
+            "cfg": self.cfgv.value(),
+            "seed": self.seed.value(),
+            "refres": self.refres.value(),
+        }
+
     def closeEvent(self, e):
+        try:
+            save_pref("ui_state", self._collect_state())
+        except Exception as exc:
+            print("界面状态保存失败（不影响退出）:", exc)
         self.costume_browser.close()
         self.pose_browser.close()
         if self.gen_worker and self.gen_worker.isRunning():
